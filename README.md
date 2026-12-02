@@ -28,7 +28,7 @@ agents/desks/machines/carry/mcps 域退役(归 hc/herdr-app 原生面;退役可�
 ## 使用
 
 ```sh
-uv tool install --override-virgin-scripts git+https://github.com/raystyle/agent-primitives.git
+uv tool install --force git+https://github.com/raystyle/agent-primitives.git
 files put report.md            # 推送上架,回 share key
 streams room fleet 回执-完成    # 流域说话
 ctxs search "panic"            # 跨请求检索
