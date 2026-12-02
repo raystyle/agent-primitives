@@ -1,4 +1,4 @@
-"""ctx 域(第六原语)- agent 对话历史检索(引擎 ClickHouse,gw_logs 库)
+"""ctx 域(第六原语)- agent 对话历史检索(引擎 ClickHouse,llm 库(chdb))
 
 命令族: view(最近请求头行)/ show(单请求全链)/ search(跨请求全文)
 数据面: gwlogs 实例(https 8123 直连主道,双闸 = client 证书 + basic)。双道:
@@ -77,8 +77,8 @@ def _ssh_ch(sql: str, timeout: int = 15) -> str:
     if not host:
         _die("engine_fail", "ssh 道宿主未配(CTX_SSH_HOST env 或 ~/.ctx/reader.env SSH_HOST 行)",
              "ctx 配置面:export CTX_SSH_HOST=<宿主机>", rc=1)
-    cmd = ("docker exec dctl-ch-gwlogs-26.8 clickhouse-client --secure --port 9440 "
-           "--host 127.0.0.1 --config-file /etc/clickhouse-server/dctl/cli.xml "
+    cmd = ("docker exec chdb clickhouse-client --secure --port 9440 "
+           "--host 127.0.0.1 --config /etc/clickhouse-server/certs/chdb-cli-writer.xml --user ops_writer "
            f"--query {json.dumps(sql, ensure_ascii=False)}")  # ensure_ascii=False:CJK 裸传
     try:
         r = subprocess.run(["ssh", host, cmd], capture_output=True, text=True,
@@ -137,7 +137,7 @@ def _view(pos: list[str], g: dict):
         sql = (f"SELECT toString(ts) AS t, agent, alias, status, duration_ms, "
                f"input_tokens+cache_read+cache_creation AS in_tok, "
                f"output_tokens+thinking_tokens AS out_tok, request_id "
-               f"FROM gw_logs.head {where} ORDER BY ts DESC LIMIT {limit} FORMAT TSVWithNames")
+               f"FROM llm.head {where} ORDER BY ts DESC LIMIT {limit} FORMAT TSVWithNames")
         print(_ch(sql))
 
 def _show_detail(pos: list[str], g: dict):
@@ -148,9 +148,9 @@ def _show_detail(pos: list[str], g: dict):
         window = int(_pval("--window", "1") or 1)
         sql = (f"SELECT toString(ts), agent, alias, status, duration_ms, "
                f"input_tokens, output_tokens, thinking_tokens, session_id, error_summary "
-               f"FROM gw_logs.head WHERE request_id = '{rid}' FORMAT TSVWithNames")
+               f"FROM llm.head WHERE request_id = '{rid}' FORMAT TSVWithNames")
         out = _ch(sql)
-        sql2 = (f"SELECT seq, kind, substring(payload, 1, 4000) FROM gw_logs.gwlog "
+        sql2 = (f"SELECT seq, kind, substring(payload, 1, 4000) FROM llm.gwlog "
                 f"WHERE request_id = '{rid}' ORDER BY seq FORMAT TSV")
         body = _ch(sql2)
         # 管道时序(批150 实证):正文块先入,head 行随 request_end 后入;在途请求只有块
@@ -168,7 +168,7 @@ def _show_detail(pos: list[str], g: dict):
             if len(around.encode("utf-8")) < 2:
                 _die("usage", "--around 关键词至少 2 个字符", rc=2)
             a = _esc(around)
-            seqs = [int(x) for x in _ch(f"SELECT seq FROM gw_logs.gwlog WHERE request_id = '{rid}' "
+            seqs = [int(x) for x in _ch(f"SELECT seq FROM llm.gwlog WHERE request_id = '{rid}' "
                                           f"AND positionUTF8(payload, '{a}') > 0 ORDER BY seq FORMAT TSV").split()]
             if not seqs:
                 print(f"-- 正文块:无「{around}」命中(全量兜底):")
@@ -191,7 +191,7 @@ def _show_detail(pos: list[str], g: dict):
                     if sq in seqs:
                         seg = _ch(
                             "SELECT substring(payload, greatest(1, positionUTF8(payload, '" + a + "') - 1500), 3000) "
-                            "FROM gw_logs.gwlog WHERE request_id = '" + rid + "' AND seq = " + str(sq) + " FORMAT TSV").rstrip("\n")
+                            "FROM llm.gwlog WHERE request_id = '" + rid + "' AND seq = " + str(sq) + " FORMAT TSV").rstrip("\n")
                         print(f"== seq {sq} {kind} [命中点居中 3000 字]")
                         print(seg)
                     else:
@@ -233,7 +233,7 @@ def _search(pos: list[str], g: dict):
         if s_before:
             tcond += f" AND ts < '{_esc(s_before)}'"
         sub = (f"SELECT request_id, count() AS hits, min(ts) AS t "
-               f"FROM gw_logs.gwlog WHERE {cond} AND {tcond} "
+               f"FROM llm.gwlog WHERE {cond} AND {tcond} "
                f"GROUP BY request_id ORDER BY t DESC LIMIT {limit}")
         tops = _ch(sub + " FORMAT TSVWithNames")
         if not tops.strip() or len(tops.strip().splitlines()) <= 1:
@@ -243,7 +243,7 @@ def _search(pos: list[str], g: dict):
         rid_arr = "[" + ",".join(f"'{r}'" for r in rids) + "]"
         # 第二段(grok 规格修):聚合只算 min(seq)(UInt32 态),再按主键点查一行 payload;
         # 不再把 payload 放进 argMinIf(大 String 聚合态 = 5s 根因)
-        sql2a = (f"SELECT request_id, min(seq) AS seq FROM gw_logs.gwlog "
+        sql2a = (f"SELECT request_id, min(seq) AS seq FROM llm.gwlog "
                  f"PREWHERE request_id IN {rid_arr} "
                  f"WHERE {cond} GROUP BY request_id FORMAT TSV")
         minseqs = _ch(sql2a)
@@ -258,7 +258,7 @@ def _search(pos: list[str], g: dict):
             f"nullif(positionUTF8(payload, '{t}'), 0)" for t in esc) + ", 0)"
         sql2 = (f"SELECT request_id, substringUTF8(payload, "
                 f"greatest({pos_terms} - 40, 1), 120) AS snip "
-                f"FROM gw_logs.gwlog "
+                f"FROM llm.gwlog "
                 f"WHERE (request_id, seq) IN {pair_arr} FORMAT TSV")
         snips = _ch(sql2)
         smap = {}
