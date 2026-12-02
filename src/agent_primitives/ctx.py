@@ -1,11 +1,11 @@
 """ctx 域(第六原语)- agent 对话历史检索(引擎 ClickHouse,llm 库(chdb))
 
-命令族: view(最近请求头行)/ show(单请求全链)/ search(跨请求全文)
-数据面: gwlogs 实例(https 8123 直连主道,双闸 = client 证书 + basic)。双道:
-  1. 直连 https 8123(basic,ctx_reader SELECT-only;8123 mTLS 不收证书,密码道是正解)
+命令族: ls(最近请求头行;带 request_id 即单请求全链)/ search(跨请求全文)
+数据面: chdb 实例(llm 库;表 gateway_request 索引行 + gateway_log 正文块)。双道:
+  1. 直连 https(mTLS client 证书;全证书化后免 basic,CTX_USER/PASSWORD 仅旧配置兼容)
   2. ssh 道兜底(容器内 client;无凭据或直连失败时自动落)
-凭据: 环境变量 CTX_URL/CTX_USER/CTX_PASSWORD;缺省读 ~/.ctx/reader.env(600)
-窗口: head 365 天(索引行),gwlog 180 天(正文块);TTL 由库面定,此处只读
+凭据: 环境变量 CTX_URL/CTX_CERT/CTX_KEY/CTX_CA(或旧形 CTX_USER/CTX_PASSWORD);缺省读 ~/.ctx/reader.env(600)
+窗口: gateway_request 365 天(索引行),gateway_log 180 天(正文块);TTL 由库面定,此处只读
 """
 from __future__ import annotations
 import json
@@ -44,20 +44,23 @@ def _conf() -> dict:
     return conf
 
 
-def _creds() -> tuple[str, str, str] | None:
+def _direct_ready() -> bool:
+    """直连道就绪:URL + 证书对(mTLS,全证书化主道)或 basic 对(旧配置兼容)。"""
     c = _conf()
-    return (c["CTX_URL"], c["CTX_USER"], c["CTX_PASSWORD"]) if (c["CTX_URL"] and c["CTX_USER"] and c["CTX_PASSWORD"]) else None
+    return bool(c["CTX_URL"]) and (bool(c["CTX_CERT"] and c["CTX_KEY"])
+                                   or bool(c["CTX_USER"] and c["CTX_PASSWORD"]))
 
 
 def _http_ch(sql: str, timeout: int = 15) -> str:
-    """直连 https 8123。双闸:client 证书(TLS 层,dctl CA;服务端要求)+ basic(用户层)。
+    """直连 https(mTLS client 证书为闸;旧配置可叠 basic)。
     服务端证书名与地址不合,关主机名校验;有 CA 则校验链,无则裸 TLS(边界 = 网段 ACL)。"""
     conf = _conf()
     q = urllib.parse.quote(sql)
     req = urllib.request.Request(f"{conf['CTX_URL']}/?query={q}")
-    import base64
-    tok = base64.b64encode(f"{conf['CTX_USER']}:{conf['CTX_PASSWORD']}".encode()).decode()
-    req.add_header("Authorization", f"Basic {tok}")
+    if conf["CTX_USER"] and conf["CTX_PASSWORD"]:
+        import base64
+        tok = base64.b64encode(f"{conf['CTX_USER']}:{conf['CTX_PASSWORD']}".encode()).decode()
+        req.add_header("Authorization", f"Basic {tok}")
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     ctx.check_hostname = False
     if conf["CTX_CA"]:
@@ -92,7 +95,7 @@ def _ssh_ch(sql: str, timeout: int = 15) -> str:
 
 def _ch(sql: str, timeout: int = 15) -> str:
     """主道直连,败落 ssh;两道皆败才报错(错误原文带出直连失败因)。"""
-    if _creds():
+    if _direct_ready():
         try:
             return _http_ch(sql, timeout)
         except Exception:
@@ -134,10 +137,10 @@ def _view(pos: list[str], g: dict):
         if before:
             conds.append(f"ts < '{_esc(before)}'")
         where = ("WHERE " + " AND ".join(conds)) if conds else ""
-        sql = (f"SELECT toString(ts) AS t, agent, alias, status, duration_ms, "
+        sql = (f"SELECT toString(ts) AS t, agent, model, status, duration_ms, "
                f"input_tokens+cache_read+cache_creation AS in_tok, "
                f"output_tokens+thinking_tokens AS out_tok, request_id "
-               f"FROM llm.head {where} ORDER BY ts DESC LIMIT {limit} FORMAT TSVWithNames")
+               f"FROM llm.gateway_request {where} ORDER BY ts DESC LIMIT {limit} FORMAT TSVWithNames")
         print(_ch(sql))
 
 def _show_detail(pos: list[str], g: dict):
@@ -145,12 +148,12 @@ def _show_detail(pos: list[str], g: dict):
             _die("usage", "show <request_id> [--around <关键词>] [--window N]", "ctx view 找 request_id", rc=2)
         rid = _esc(pos[0])
         around = _pval(pos, "--around", "")
-        window = int(_pval("--window", "1") or 1)
-        sql = (f"SELECT toString(ts), agent, alias, status, duration_ms, "
+        window = int(_pval(pos, "--window", "1") or 1)
+        sql = (f"SELECT toString(ts), agent, model, status, duration_ms, "
                f"input_tokens, output_tokens, thinking_tokens, session_id, error_summary "
-               f"FROM llm.head WHERE request_id = '{rid}' FORMAT TSVWithNames")
+               f"FROM llm.gateway_request WHERE request_id = '{rid}' FORMAT TSVWithNames")
         out = _ch(sql)
-        sql2 = (f"SELECT seq, kind, substring(payload, 1, 4000) FROM llm.gwlog "
+        sql2 = (f"SELECT seq, kind, substring(payload, 1, 4000) FROM llm.gateway_log "
                 f"WHERE request_id = '{rid}' ORDER BY seq FORMAT TSV")
         body = _ch(sql2)
         # 管道时序(批150 实证):正文块先入,head 行随 request_end 后入;在途请求只有块
@@ -162,13 +165,15 @@ def _show_detail(pos: list[str], g: dict):
             print(out)
         if not body.strip():
             print("-- 正文块:空(可能过 180 天窗口)")
-        elif around:
+        elif not around:
+            print(body)
+        else:
             # 命中块聚焦(批172续报根修:原实现只校验未聚焦,show 恒全量转储 80KB 级)
             # 命中在 SQL 侧全文做(payload 可超 4000 截断面);命中块 = 命中点居中 3000 字窗,邻块 ±window 全块
             if len(around.encode("utf-8")) < 2:
                 _die("usage", "--around 关键词至少 2 个字符", rc=2)
             a = _esc(around)
-            seqs = [int(x) for x in _ch(f"SELECT seq FROM llm.gwlog WHERE request_id = '{rid}' "
+            seqs = [int(x) for x in _ch(f"SELECT seq FROM llm.gateway_log WHERE request_id = '{rid}' "
                                           f"AND positionUTF8(payload, '{a}') > 0 ORDER BY seq FORMAT TSV").split()]
             if not seqs:
                 print(f"-- 正文块:无「{around}」命中(全量兜底):")
@@ -191,7 +196,7 @@ def _show_detail(pos: list[str], g: dict):
                     if sq in seqs:
                         seg = _ch(
                             "SELECT substring(payload, greatest(1, positionUTF8(payload, '" + a + "') - 1500), 3000) "
-                            "FROM llm.gwlog WHERE request_id = '" + rid + "' AND seq = " + str(sq) + " FORMAT TSV").rstrip("\n")
+                            "FROM llm.gateway_log WHERE request_id = '" + rid + "' AND seq = " + str(sq) + " FORMAT TSV").rstrip("\n")
                         print(f"== seq {sq} {kind} [命中点居中 3000 字]")
                         print(seg)
                     else:
@@ -233,7 +238,7 @@ def _search(pos: list[str], g: dict):
         if s_before:
             tcond += f" AND ts < '{_esc(s_before)}'"
         sub = (f"SELECT request_id, count() AS hits, min(ts) AS t "
-               f"FROM llm.gwlog WHERE {cond} AND {tcond} "
+               f"FROM llm.gateway_log WHERE {cond} AND {tcond} "
                f"GROUP BY request_id ORDER BY t DESC LIMIT {limit}")
         tops = _ch(sub + " FORMAT TSVWithNames")
         if not tops.strip() or len(tops.strip().splitlines()) <= 1:
@@ -243,7 +248,7 @@ def _search(pos: list[str], g: dict):
         rid_arr = "[" + ",".join(f"'{r}'" for r in rids) + "]"
         # 第二段(grok 规格修):聚合只算 min(seq)(UInt32 态),再按主键点查一行 payload;
         # 不再把 payload 放进 argMinIf(大 String 聚合态 = 5s 根因)
-        sql2a = (f"SELECT request_id, min(seq) AS seq FROM llm.gwlog "
+        sql2a = (f"SELECT request_id, min(seq) AS seq FROM llm.gateway_log "
                  f"PREWHERE request_id IN {rid_arr} "
                  f"WHERE {cond} GROUP BY request_id FORMAT TSV")
         minseqs = _ch(sql2a)
@@ -258,7 +263,7 @@ def _search(pos: list[str], g: dict):
             f"nullif(positionUTF8(payload, '{t}'), 0)" for t in esc) + ", 0)"
         sql2 = (f"SELECT request_id, substringUTF8(payload, "
                 f"greatest({pos_terms} - 40, 1), 120) AS snip "
-                f"FROM llm.gwlog "
+                f"FROM llm.gateway_log "
                 f"WHERE (request_id, seq) IN {pair_arr} FORMAT TSV")
         snips = _ch(sql2)
         smap = {}

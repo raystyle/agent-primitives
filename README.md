@@ -6,7 +6,7 @@
 
 - `files` — 文件域(原 shares):ls/put/get/send,S3 中转(引擎 s5;内容哈希键,键形 `share/<机>/<hash>/<名>` 不变)
 - `streams` — 持久流(引擎 s5):ls/room/dm/append/send(tasks 子面 2026-11-16 退役)
-- `ctxs` — ClickHouse gw_logs 检索:ls/search
+- `ctxs` — ClickHouse chdb(llm 库)检索:ls/search
 - `ports` — 端口映射(引擎 tailcat serve):ls/start/close/fwd/send
 - `pipes` — 实时字节管道(引擎 tailcat):ls/start/close/send
 
@@ -21,7 +21,7 @@ agents/desks/machines/carry/mcps 域退役(归 hc/herdr-app 原生面;退役可�
 | `hst` | 历史任务面(退役道兜底) | PATH |
 | `ark` | runtime 环境检查(退役道兜底) | PATH 或 `ARK_BIN` env |
 | `tailcat` | pipes / ports | PATH |
-| ClickHouse gwlogs | ctxs | `CTX_URL/CTX_USER/CTX_PASSWORD`(或 `~/.ctx/reader.env`);ssh 兜底道须 `CTX_SSH_HOST`(零真实缺省) |
+| ClickHouse chdb | ctxs | `CTX_URL/CTX_CERT/CTX_KEY/CTX_CA`(或旧形 `CTX_USER/CTX_PASSWORD`;或 `~/.ctx/reader.env`);ssh 兜底道须 `CTX_SSH_HOST`(零真实缺省) |
 
 跨机腿已换 `hc exec --on`(hc 机册节点);机册外节点保持原 ssh 道。缺二进制时 structured error(`engine_fail`,stderr 单行 JSON + CTA,退出码 1)。
 
