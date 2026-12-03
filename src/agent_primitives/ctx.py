@@ -225,7 +225,14 @@ def _search(pos: list[str], g: dict):
         limit = _pval(pos, "--limit", "10")
         esc = [_esc(t) for t in terms]
         arr = "[" + ",".join(f"'{t}'" for t in esc) + "]"
-        cond = f"multiSearchAnyUTF8(payload, {arr})"
+        # 双速(2026-12-03,提速需求 ≤5s):默认扫物化头列 payload_head(前 1KB,
+        # 实测 3d 全窗 1.6s;头 1KB 召回 ~82%,长文深处命中会漏);--deep 全列保召回
+        # (mSA 咬 idx_text,1d ~9s)。头列 DDL 见 docs/ctx-search-speedup.md
+        deep = "--deep" in pos
+        col = "payload" if deep else "payload_head"
+        if not deep:
+            print("-- 头列快道(前 1KB,召回 ~82%);全列保召回加 --deep")
+        cond = f"multiSearchAnyUTF8({col}, {arr})"
         s_since, s_before = _pval(pos, "--since", ""), _pval(pos, "--before", "")
         t0 = time.monotonic()
         days = _pval(pos, "--days", "1")
@@ -268,9 +275,10 @@ def _search(pos: list[str], g: dict):
         rows = [l.split("\t") for l in tops.strip().splitlines()[1:] if "\t" in l]
         pairs = [f"('{r[0]}',{r[3]})" for r in rows if len(r) >= 4]
         pair_arr = "(" + ",".join(pairs) + ")"
+        # snippet 定位列 = 聚合扫描列(快道头列内位置即全列前 1KB 内位置)
         pos_terms = "coalesce(" + ",".join(
-            f"nullif(positionUTF8(payload, '{t}'), 0)" for t in esc) + ", 0)"
-        sql2 = (f"SELECT request_id, substringUTF8(payload, "
+            f"nullif(positionUTF8({col}, '{t}'), 0)" for t in esc) + ", 0)"
+        sql2 = (f"SELECT request_id, substringUTF8({col}, "
                 f"greatest({pos_terms} - 40, 1), 120) AS snip "
                 f"FROM llm.gateway_log "
                 f"WHERE (request_id, seq) IN {pair_arr} FORMAT TSV")
