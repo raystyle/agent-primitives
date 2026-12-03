@@ -8,6 +8,7 @@
 窗口: gateway_request 365 天(索引行),gateway_log 180 天(正文块);TTL 由库面定,此处只读
 """
 from __future__ import annotations
+import datetime
 import json
 import os
 import ssl
@@ -225,14 +226,30 @@ def _search(pos: list[str], g: dict):
         esc = [_esc(t) for t in terms]
         arr = "[" + ",".join(f"'{t}'" for t in esc) + "]"
         cond = f"multiSearchAnyUTF8(payload, {arr})"
+        s_since, s_before = _pval(pos, "--since", ""), _pval(pos, "--before", "")
         t0 = time.monotonic()
         days = _pval(pos, "--days", "1")
+        # 数据面钳制(2026-12-03,提速需求):--days 超过实际数据范围时按实际天计(超时与
+        # 预期对齐;扫描语义不变,分区裁剪本就扫不到缺数日)。parts 元数据零扫描,仅 days>1 时查
+        if not s_since and int(days) > 1:
+            try:
+                pmin = _ch("SELECT min(partition) FROM system.parts WHERE database='llm' "
+                           "AND table='gateway_log' AND active FORMAT TSV", timeout=15).strip()
+            except SystemExit:
+                pmin = ""
+            if len(pmin) == 8 and pmin.isdigit():
+                d0 = datetime.date(int(pmin[:4]), int(pmin[4:6]), int(pmin[6:8]))
+                data_days = (datetime.date.today() - d0).days + 1
+                if 0 < data_days < int(days):
+                    print(f"-- 数据面仅 {data_days} 天({pmin} 起);--days {days} 按实际 {data_days} 天计")
+                    days = str(data_days)
         # 片段:最早命中块内,首个出现词的位置开 120 字窗口(token 高效,先例 snippet 形)
-        # 时间窗默认 1 天(2026-12-03 实测:1d 未压缩 payload ≈9GB,全条件聚合 ~7s;
+        # 时间窗默认 1 天(2026-12-03 实测:1d 未压缩 payload ≈9GB,全条件聚合 ~9s;
         # --days 放宽按倍数线性涨,窗宽即成本)
         # 一段聚合(2026-12-03):request_id/hits/t/min(seq) 一趟(实测不劣于旧两趟,省一轮
         # 全条件重扫往返);snippet 仍按主键 (request_id,seq) 点查
-        s_since, s_before = _pval(pos, "--since", ""), _pval(pos, "--before", "")
+        # 并行(2026-12-03):max_threads=auto 实测只给 3 流(parts 少),显式 8 拉满
+        # CPU(1d 12.8s→9.3s);内存随线程涨,帽 3.5GiB 下稳妥
         tcond = f"ts > now() - INTERVAL {int(days)} DAY"
         if s_since:
             tcond = f"ts >= '{_esc(s_since)}'"
@@ -240,7 +257,8 @@ def _search(pos: list[str], g: dict):
             tcond += f" AND ts < '{_esc(s_before)}'"
         sub = (f"SELECT request_id, count() AS hits, min(ts) AS t, min(seq) AS seq "
                f"FROM llm.gateway_log WHERE {cond} AND {tcond} "
-               f"GROUP BY request_id ORDER BY t DESC LIMIT {limit}")
+               f"GROUP BY request_id ORDER BY t DESC LIMIT {limit} "
+               f"SETTINGS max_threads = 8")
         # 全窗扫描超时按窗宽放大(实测 ~3s/天 + 余量;默认 15s 会杀 7d 窗 = 「偶发超时」根因)
         tq = 60 + 30 * int(days or 1)
         tops = _ch(sub + " FORMAT TSVWithNames", timeout=tq)
