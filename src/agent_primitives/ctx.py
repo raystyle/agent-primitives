@@ -13,6 +13,7 @@ import os
 import ssl
 import subprocess
 import sys
+import time
 import urllib.parse
 import urllib.request
 
@@ -224,40 +225,30 @@ def _search(pos: list[str], g: dict):
         esc = [_esc(t) for t in terms]
         arr = "[" + ",".join(f"'{t}'" for t in esc) + "]"
         cond = f"multiSearchAnyUTF8(payload, {arr})"
+        t0 = time.monotonic()
         days = _pval(pos, "--days", "1")
         # 片段:最早命中块内,首个出现词的位置开 120 字窗口(token 高效,先例 snippet 形)
-        # 时间窗默认 7 天(2026-10-15 慢查根修:无窗 = 180 天全扫,常用词聚合分钟级;
-        # 分区裁剪后日增量只扫当日分区,--days 可放宽)
-        # 两段式 v3(Python 侧两步,2026-10-15:CH JOIN 聚合语法坑多,拆两次最简)
-        # 第一段:轻聚合(request_id/hits/t),不碰 payload 列,亚秒
-        # 第二段:top-N 每条定点取 snippet
+        # 时间窗默认 1 天(2026-12-03 实测:1d 未压缩 payload ≈9GB,全条件聚合 ~7s;
+        # --days 放宽按倍数线性涨,窗宽即成本)
+        # 一段聚合(2026-12-03):request_id/hits/t/min(seq) 一趟(实测不劣于旧两趟,省一轮
+        # 全条件重扫往返);snippet 仍按主键 (request_id,seq) 点查
         s_since, s_before = _pval(pos, "--since", ""), _pval(pos, "--before", "")
         tcond = f"ts > now() - INTERVAL {int(days)} DAY"
         if s_since:
             tcond = f"ts >= '{_esc(s_since)}'"
         if s_before:
             tcond += f" AND ts < '{_esc(s_before)}'"
-        sub = (f"SELECT request_id, count() AS hits, min(ts) AS t "
+        sub = (f"SELECT request_id, count() AS hits, min(ts) AS t, min(seq) AS seq "
                f"FROM llm.gateway_log WHERE {cond} AND {tcond} "
                f"GROUP BY request_id ORDER BY t DESC LIMIT {limit}")
-        tops = _ch(sub + " FORMAT TSVWithNames")
+        # 全窗扫描超时按窗宽放大(实测 ~3s/天 + 余量;默认 15s 会杀 7d 窗 = 「偶发超时」根因)
+        tq = 60 + 30 * int(days or 1)
+        tops = _ch(sub + " FORMAT TSVWithNames", timeout=tq)
         if not tops.strip() or len(tops.strip().splitlines()) <= 1:
             print("(无命中)")
             return
-        rids = [l.split("	")[0] for l in tops.strip().splitlines()[1:] if "	" in l]
-        rid_arr = "[" + ",".join(f"'{r}'" for r in rids) + "]"
-        # 第二段(grok 规格修):聚合只算 min(seq)(UInt32 态),再按主键点查一行 payload;
-        # 不再把 payload 放进 argMinIf(大 String 聚合态 = 5s 根因)
-        sql2a = (f"SELECT request_id, min(seq) AS seq FROM llm.gateway_log "
-                 f"PREWHERE request_id IN {rid_arr} "
-                 f"WHERE {cond} GROUP BY request_id FORMAT TSV")
-        minseqs = _ch(sql2a)
-        pairs = []
-        if minseqs.strip():
-            for l in minseqs.strip().splitlines():
-                ps = l.split("\t")
-                if len(ps) == 2:
-                    pairs.append(f"('{ps[0]}',{ps[1]})")
+        rows = [l.split("\t") for l in tops.strip().splitlines()[1:] if "\t" in l]
+        pairs = [f"('{r[0]}',{r[3]})" for r in rows if len(r) >= 4]
         pair_arr = "(" + ",".join(pairs) + ")"
         pos_terms = "coalesce(" + ",".join(
             f"nullif(positionUTF8(payload, '{t}'), 0)" for t in esc) + ", 0)"
@@ -272,12 +263,12 @@ def _search(pos: list[str], g: dict):
                 parts = l.split("\t", 1)
                 if len(parts) == 2:
                     smap[parts[0]] = parts[1]
-        # 合并输出:top 行 + snippet
-        lines_out = ["request_id\thits\tt\tsnip"]
-        for l in tops.strip().splitlines()[1:]:
-            cols = l.split("\t")
-            if len(cols) >= 3:
-                lines_out.append("\t".join([cols[0], cols[1], cols[2], smap.get(cols[0], "")]))
+        # 合并输出:top 行 + snippet;ms 列 = 全程查询耗时(扫描为主)
+        ms = int((time.monotonic() - t0) * 1000)
+        lines_out = ["ms\trequest_id\thits\tt\tsnip"]
+        for cols in rows:
+            if len(cols) >= 4:
+                lines_out.append("\t".join([str(ms), cols[0], cols[1], cols[2], smap.get(cols[0], "")]))
         out = "\n".join(lines_out)
         print(out if len(out.strip().splitlines()) > 1 else "(无命中;块表 180 天窗口)")
 
