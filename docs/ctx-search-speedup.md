@@ -53,17 +53,14 @@ ALTER TABLE llm.gateway_log ADD INDEX idx_text payload
 - text(splitByNonAlpha):CJK 连写不成词,「证书」等词搜索全废;unicodeWord 逐字分词
   在 CJK 上反而精确,但实测索引咬合面(hasToken 不咬 unicodeWord)不符。
 
-## 方案 C(独立项):CODEC 换 LZ4
+## 方案 C(实测否决):CODEC 换 LZ4
 
-```sql
--- 解压吞吐 ↑(估 1.5-2×),盘占用 ↑(ZSTD 3:1 vs LZ4 ~2:1,全表 13GB→~20GB)
-ALTER TABLE llm.gateway_log MODIFY COLUMN payload CODEC(LZ4);
-```
-
-实测数字待补(沙盒基准跑中)。若 LZ4 全扫 3d 进 5s,可与 A 组合:A 快道亚秒 +
-LZ4 深道 ≤5s,召回无损。**此项不改语义,纯提速,风险最低。**
+6h 沙盒(40 万行)实测:ZSTD(3) 6.0s vs LZ4 12.2s(@4 线程,best of 3);
+LZ4 @8 线程触发 3.5GiB 内存帽(Code 241);盘 3.50 vs 4.91 GiB。
+LZ4 小块多 mark 的读放大 + 内存压力反噬,解压速率优势被完全吃掉。**否决,
+维持 ZSTD(3)。**
 
 ## 决策建议
 
-A(头列双速)为主,C(LZ4)视实测决定是否叠加;B 否决。所有 ALTER 由用户裁定执行,
+A(头列双速)为唯一推荐;B、C 均实测否决。所有 ALTER 由用户裁定执行,
 本文档不给自动执行面。
