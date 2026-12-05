@@ -26,8 +26,8 @@ from agent_primitives import cli, core, msg, runtime_ctx  # noqa: E402
 GOLDENS = Path(__file__).parent / "goldens"
 ARCHIVE = GOLDENS / "archive-v1"
 # 批5c:六入口(CONTRACT-v2 方案甲;desk 别名删,mcps 删域,tasks 并入 streams)
-ENTRIES = ("files", "streams", "ctxs", "ports", "pipes")  # 五入口收敛 2026-11-18(agents/desks/machines 退役)
-MAIN_ATTR = {"files": "files_main", "streams": "streams_main", "ctxs": "ctxs_main",
+ENTRIES = ("files", "streams", "ports", "pipes")  # 四入口
+MAIN_ATTR = {"files": "files_main", "streams": "streams_main",
              "ports": "ports_main", "pipes": "pipes_main"}
 
 
@@ -100,7 +100,6 @@ RETIRED = {
     "agents": ("list", "machines", "sync", "split", "tab", "zoom", "wt"),
     "machines": ("status", "rename", "remove", "enable", "disable", "pane", "list", "runtimes"),
     "streams": ("rooms",),
-    "ctxs": ("show",),
 }
 
 
@@ -110,9 +109,8 @@ def test_retired_verbs_die_with_pointer(face, monkeypatch, capsys):
     import agent_primitives.agents as agents_mod
     import agent_primitives.machines as machines_mod
     import agent_primitives.streams as streams_mod
-    import agent_primitives.ctx as ctx_mod
     reg = {"agents": agents_mod.VERBS, "machines": machines_mod.VERBS,
-           "streams": streams_mod.VERBS, "ctxs": ctx_mod.VERBS}[face]
+           "streams": streams_mod.VERBS}[face]
     monkeypatch.setattr(runtime_ctx, "JSON_MODE", True)
     monkeypatch.setattr(runtime_ctx, "CMD_NAME", face)
     for verb in RETIRED[face]:
@@ -130,7 +128,7 @@ def test_retired_verbs_die_with_pointer(face, monkeypatch, capsys):
 def test_retired_visible_in_manual(entry):
     """各入口 --llms 手册面含退役可见化段(本面有退役动词的入口)。"""
     text = run_llms(entry)
-    if entry in RETIRED or entry in ("streams", "files", "ctxs"):
+    if entry in RETIRED or entry in ("streams", "files"):
         assert "退役" in text, f"{entry} 手册面缺退役可见化段"
 
 
@@ -213,12 +211,12 @@ def test_manual_dict_covers_all_command_faces():
 
 
 def test_manual_has_no_retired_entry_faces():
-    """删域证据(五入口收敛 2026-11-18):agents/desks/machines/carry/mcps/tasks 手册面为空;
-    五入口(files/streams/ctxs/ports/pipes)手册必须非空。"""
+    """删域证据:agents/desks/machines/carry/mcps/tasks 手册面为空;
+    四入口(files/streams/ports/pipes)手册必须非空。"""
     for gone in ("agents", "desks", "machines", "carry", "mcps", "tasks"):
         assert not cli.manual(gone).strip(), f"manual({gone!r}) 应为空(域已退役/并入)"
     for live in ENTRIES:
-        assert cli.manual(live).strip(), f"manual({live!r}) 不应为空(五入口)"
+        assert cli.manual(live).strip(), f"manual({live!r}) 不应为空(四入口)"
 
 
 # ---------- msg 信封(六节模板契约) ----------
@@ -264,7 +262,6 @@ def test_msg_without_pydantic_fallback():
 # ---------- 批5c:全域 VERBS 注册表(CONTRACT-v2 动词面) ----------
 
 import agent_primitives.carry as carry_mod  # noqa: E402
-import agent_primitives.ctx as ctx_mod  # noqa: E402
 import agent_primitives.deliver as deliver_mod  # noqa: E402
 import agent_primitives.pipes as pipes_mod  # noqa: E402
 import agent_primitives.ports as ports_mod  # noqa: E402
@@ -276,13 +273,12 @@ from agent_primitives import machines as machines_mod  # noqa: E402
 
 
 def test_domain_verb_registries():
-    """五入口动词面(2026-11-18 收敛):view→ls、to→send、open→start 对齐 hc;
-    旧名(view/to/open)不留别名——动词形态五域统一,漂移在源头拦。"""
+    """四入口动词面:view→ls、to→send、open→start 对齐 hc;
+    旧名(view/to/open)不留别名——动词形态各域统一,漂移在源头拦。"""
     assert set(streams_mod.VERBS) == {"rooms", "ls", "append", "send"}  # rooms 退役 stub(裸 ls=房间清单)
     assert set(files_mod.VERBS) == {"ls", "put", "get", "send"}
     assert set(pipes_mod.VERBS) == {"ls", "start", "close", "send"}
     assert set(ports_mod.VERBS) == {"ls", "start", "close", "fwd", "send"}
-    assert set(ctx_mod.VERBS) == {"ls", "show", "search"}  # show 退役 stub(ls 带 id=详情)
 
 
 def test_mcps_domain_gone():
@@ -441,7 +437,6 @@ def test_deliver_matrix_ports_delivered_payload_order(monkeypatch, capsys):
 _REGISTRIES = {
     "files": files_mod.VERBS,
     "streams": streams_mod.VERBS,
-    "ctxs": ctx_mod.VERBS,
     "ports": ports_mod.VERBS,
     "pipes": pipes_mod.VERBS,
 }
@@ -499,12 +494,11 @@ def test_manual_verbs_present_in_registry(face):
             f"{face} 手册动词 {token} 不在注册表(手册宣称未实现 = 漂移)"
 
 
-def test_five_entry_manuals_document_verbs():
-    """五入口手册:hc 对齐动词全可见(ls/put/get/send/start/close/fwd/search)。"""
+def test_four_entry_manuals_document_verbs():
+    """四入口手册:hc 对齐动词全可见(ls/put/get/send/start/close/fwd/search)。"""
     must = {
         "files": ("ls", "put", "get", "send"),
         "streams": ("ls", "append", "send"),
-        "ctxs": ("ls", "search"),
         "ports": ("ls", "start", "close", "fwd", "send"),
         "pipes": ("ls", "start", "close", "send"),
     }

@@ -4,16 +4,14 @@
 日期: 2026-11-13
 关联: docs/decisions/ADR-0003-prim-refactor.md、docs/product/prim-verb-fate.md、CONTRACT-v1.md(v1 原文归档;ai-ccoe 原仓见 git 历史)
 
-## 入口组织(五入口现役:2026-11-18 收敛 + 2026-11-20 shares→files;下表为 CONTRACT-v2 历史形态,六入口已收敛)
+## 入口组织(四入口现役;下表为 CONTRACT-v2 历史形态,五入口时代面)
 
 | 入口 | 域 | 动词面 |
 |---|---|---|
-| `agents` | 消息 + 门控引擎 | view / workbenches / read / to / wait / inbox / mode / start / close / reload / trust / yolo / run / shell / dev / keys |
-| `desks` | 工位 | view / start / close(split/tab/zoom/wt 退役 → mod GUI) |
-| `machines` | 机册 + runtime | view / add / reconnect / run / close / runtime(子面骑 ark) |
 | `streams` | 流 + 任务(任务即流) | rooms / room / dm / append / view / to;task: view / set / to |
 | `carry` | 同构搬运三合一 | shares: put / get / to;pipes: open / close / send / to;ports: open / close / fwd;裸形 put/get/open/close/send/to/fwd/view 智能分派 |
-| `ctxs` | 对话历史检索 | view / show / search(mcps 域退役,ADR-0001 MCP 边缘化) |
+
+现役四入口 = files(ls/put/get/send)/ streams(ls/room/dm/append/send)/ ports(ls/start/close/fwd/send)/ pipes(ls/start/close/send)。对话历史检索不设入口:归遥测(CC 原生遥测 logs + openobserve,tlm skill)。
 
 退役可见化(命运表 17 项):agents list/machines/sync/split/tab/zoom/wt、machines status/rename/remove/enable/disable/pane、desks 别名 desk、mcps 全域(view/tools/call/add/remove);各入口 help/CTA 指 new 道,调用回 usage 退 2。
 

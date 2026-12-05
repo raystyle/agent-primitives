@@ -1,6 +1,6 @@
-"""再生 tests/goldens 六入口 --llms 金样(手动道;批5c CONTRACT-v2 形)。
+"""再生 tests/goldens 四入口 --llms 金样(手动道)。
 
-用法:cd prim && uv run python scripts/capture_goldens.py
+用法:cd agent-primitives && uv run python scripts/capture_goldens.py
 金样按 ADR-0003 决策 5:重构回归参照(不再是不可 rebaseline 的冻结面);
 旧十一入口金样归档 tests/goldens/archive-v1/(迁移证据);diff 面入评审。
 """
@@ -12,10 +12,10 @@ from pathlib import Path
 PRIM_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PRIM_ROOT / "src"))
 
-from prim import cli  # noqa: E402
+from agent_primitives import cli  # noqa: E402
 
-MAIN_ATTR = {"agents": "agents_main", "desks": "desk_main", "machines": "machines_main",
-             "streams": "streams_main", "carry": "carry_main", "ctxs": "ctxs_main"}
+MAIN_ATTR = {"files": "files_main", "streams": "streams_main",
+             "ports": "ports_main", "pipes": "pipes_main"}
 
 
 def main() -> None:
